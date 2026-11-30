@@ -256,10 +256,11 @@ def test_pipeline_pause_and_resume_uses_cache(tmp_path: Path, monkeypatch) -> No
     assert Path(resumed_state.output_file).exists()
 
 
-def test_resolve_worker_count_auto_and_explicit() -> None:
+def test_resolve_worker_count_auto_and_explicit(tmp_path: Path, monkeypatch) -> None:
     import pytest
     from pydantic import ValidationError
 
+    from doc2audio import pipeline as pipeline_mod
     from doc2audio.pipeline import resolve_worker_count
 
     # Capitulo unico sempre executa com 1 worker (sem overhead de pool)
@@ -287,8 +288,52 @@ def test_resolve_worker_count_auto_and_explicit() -> None:
     with pytest.raises(ValidationError):
         ConversionRequest(max_workers=17)
 
+    # PAR-02 AC 1: documento de 1 capitulo (mesmo com max_workers=8) e multi-capitulo com max_workers=1
+    # nao devem instanciar ProcessPoolExecutor nem ThreadPoolExecutor
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+
+    def _forbid_pool(*args, **kwargs):
+        raise AssertionError("Nenhum pool deve ser instanciado quando effective_workers == 1")
+
+    monkeypatch.setattr(pipeline_mod, "ProcessPoolExecutor", _forbid_pool)
+    monkeypatch.setattr(pipeline_mod, "ThreadPoolExecutor", _forbid_pool)
+
+    one_ch = tmp_path / "unico.txt"
+    one_ch.write_text("Apenas um capitulo simples em portugues.", encoding="utf-8")
+    st1 = ConversionPipeline(engine=DummySineEngine()).run(
+        one_ch,
+        ConversionRequest(
+            voice="pf_dora",
+            output_format=OutputFormat.WAV,
+            engine="dummy-sine",
+            output_dir=str(tmp_path / "out1"),
+            max_workers=8,
+        ),
+        job_id="one1",
+    )
+    assert st1.status == JobStatus.COMPLETED and st1.total_chapters == 1
+
+    two_ch = tmp_path / "dois.txt"
+    two_ch.write_text("Capitulo 1\n\nPrimeiro.\n\nCapitulo 2\n\nSegundo.\n", encoding="utf-8")
+    st2 = ConversionPipeline(engine=DummySineEngine()).run(
+        two_ch,
+        ConversionRequest(
+            voice="pf_dora",
+            output_format=OutputFormat.WAV,
+            engine="dummy-sine",
+            output_dir=str(tmp_path / "out2"),
+            export_chapter_files=True,
+            max_workers=1,
+        ),
+        job_id="two1",
+    )
+    assert st2.status == JobStatus.COMPLETED and st2.total_chapters == 2
+
 
 def test_kokoro_engine_custom_intra_op_threads(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import Future
+
+    from doc2audio import pipeline as pipeline_mod
     from doc2audio.engines import kokoro_engine
 
     captured: dict[str, object] = {}
@@ -327,12 +372,73 @@ def test_kokoro_engine_custom_intra_op_threads(tmp_path: Path, monkeypatch) -> N
     assert captured["inter_op_num_threads"] == 1
     assert captured["providers"] == ["CPUExecutionProvider"]
 
+    # PAR-03 AC 1: valida despacho de ProcessPoolExecutor com intra_op_threads = max(1, cpu_count // effective_workers)
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(pipeline_mod.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(
+        pipeline_mod,
+        "ensure_kokoro_weights",
+        lambda models_dir=None: (fake_model, fake_voices),
+    )
+
+    pool_capture: dict[str, object] = {}
+
+    class FakeProcessPool:
+        def __init__(self, max_workers=None, initializer=None, initargs=()):
+            pool_capture["max_workers"] = max_workers
+            pool_capture["initializer"] = initializer
+            pool_capture["initargs"] = initargs
+
+        def __enter__(self):
+            pipeline_mod._WORKER_ENGINE = DummySineEngine()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            pipeline_mod._WORKER_ENGINE = None
+            return False
+
+        def submit(self, fn, *args, **kwargs):
+            fut: Future = Future()
+            fut.set_result(fn(*args, **kwargs))
+            return fut
+
+    monkeypatch.setattr(pipeline_mod, "ProcessPoolExecutor", FakeProcessPool)
+
+    md_path = tmp_path / "proc_test.md"
+    md_path.write_text(
+        "# Cap 1\n\nPrimeiro texto em portugues.\n\n"
+        "# Cap 2\n\nSegundo texto em portugues.\n\n"
+        "# Cap 3\n\nTerceiro texto em portugues.\n",
+        encoding="utf-8",
+    )
+    st = ConversionPipeline().run(
+        md_path,
+        ConversionRequest(
+            voice="pf_dora",
+            output_format=OutputFormat.WAV,
+            engine="kokoro-onnx",
+            output_dir=str(tmp_path / "out_proc"),
+            export_chapter_files=False,
+            max_workers=3,
+        ),
+        job_id="proc1",
+    )
+    assert st.status == JobStatus.COMPLETED
+    assert st.total_chapters == 3
+    assert st.completed_chunks == st.total_chunks
+    assert st.progress_percent == 100.0
+    assert pool_capture["max_workers"] == 3
+    assert pool_capture["initializer"] is pipeline_mod._init_kokoro_worker
+    assert pool_capture["initargs"][0] == 4  # 12 // 3
+
 
 def test_parallel_chapters_thread_mode_preserves_order_and_concurrent_execution(
     tmp_path: Path, monkeypatch
 ) -> None:
     import threading
     import time
+
+    from doc2audio import pipeline as pipeline_mod
 
     monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
     txt_path = tmp_path / "livro_paralelo.txt"
@@ -343,17 +449,34 @@ def test_parallel_chapters_thread_mode_preserves_order_and_concurrent_execution(
         encoding="utf-8",
     )
 
-    barrier = threading.Barrier(3, timeout=5.0)
+    synth_barrier = threading.Barrier(3, timeout=5.0)
+    export_barrier = threading.Barrier(3, timeout=5.0)
+    packaged_indices: list[int] = []
 
     class BarrierOutOfOrderEngine(DummySineEngine):
         def synthesize(self, text: str, voice: str, lang: str = "pt-br", speed: float = 1.0):
-            # Prova execucao concorrente real: se fosse sequencial, a barreira daria timeout
-            barrier.wait()
+            # Prova execucao concorrente real na sintese
+            synth_barrier.wait()
             if "primeiro" in text:
                 time.sleep(0.12)
             elif "segundo" in text:
                 time.sleep(0.06)
             return super().synthesize(text, voice, lang, speed)
+
+    orig_package = pipeline_mod.package_audiobook
+    orig_export = pipeline_mod.export_single_chapter
+
+    def _spy_package(*, chapters, **kwargs):
+        packaged_indices.extend(c.index for c in chapters)
+        return orig_package(chapters=chapters, **kwargs)
+
+    def _barrier_export(*args, **kwargs):
+        # Prova execucao concorrente real na exportacao individual de capitulos (PAR-07)
+        export_barrier.wait()
+        return orig_export(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_mod, "package_audiobook", _spy_package)
+    monkeypatch.setattr(pipeline_mod, "export_single_chapter", _barrier_export)
 
     engine = BarrierOutOfOrderEngine()
     pipeline = ConversionPipeline(engine=engine)
@@ -370,8 +493,10 @@ def test_parallel_chapters_thread_mode_preserves_order_and_concurrent_execution(
     assert state.status == JobStatus.COMPLETED
     assert state.total_chapters == 3
     assert state.completed_chunks == state.total_chunks
-    assert all(ch.audio_ready for ch in state.chapters)
+    assert state.progress_percent == 100.0
+    assert all(ch.audio_ready and ch.completed_chunks == ch.total_chunks for ch in state.chapters)
     assert [ch.index for ch in state.chapters] == [1, 2, 3]
+    assert packaged_indices == [1, 2, 3]
     assert len(state.chapter_files) == 3
     file_names = [Path(p).name for p in state.chapter_files]
     assert file_names[0].startswith("01 - ")
@@ -484,9 +609,13 @@ def test_parallel_pause_and_resume_reuses_cache(tmp_path: Path, monkeypatch) -> 
 
 
 def test_cli_and_web_api_accept_max_workers(tmp_path: Path, monkeypatch) -> None:
+    import os
+
     from typer.testing import CliRunner
 
-    from doc2audio.cli import app as cli_app
+    from doc2audio import cli as cli_mod
+    from doc2audio.models import JobState
+    from doc2audio.pipeline import resolve_worker_count
     from doc2audio.web import app as web_module
 
     monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
@@ -495,10 +624,11 @@ def test_cli_and_web_api_accept_max_workers(tmp_path: Path, monkeypatch) -> None
     r_settings = client.get("/api/settings")
     assert r_settings.status_code == 200
     settings = r_settings.json()
-    assert isinstance(settings["cpu_count"], int) and settings["cpu_count"] >= 1
-    assert isinstance(settings["default_workers"], int) and settings["default_workers"] >= 1
+    expected_cpus = os.cpu_count() or 1
+    assert settings["cpu_count"] == expected_cpus
+    assert settings["default_workers"] == resolve_worker_count(None, num_chapters=16, cpu_count=expected_cpus)
 
-    for bad_workers in ("0", "99"):
+    for bad_workers in ("0", "17", "99"):
         r_bad = client.post(
             "/api/jobs",
             files={"file": ("livro.txt", b"Capitulo 1\n\nTexto de teste.", "text/plain")},
@@ -507,19 +637,47 @@ def test_cli_and_web_api_accept_max_workers(tmp_path: Path, monkeypatch) -> None
         assert r_bad.status_code == 400
 
     monkeypatch.setattr(web_module._executor, "submit", lambda *args, **kwargs: None)
-    r_ok = client.post(
-        "/api/jobs",
-        files={"file": ("livro.txt", b"Capitulo 1\n\nTexto de teste.", "text/plain")},
-        data={"max_workers": "2"},
-    )
-    assert r_ok.status_code == 200
-    assert r_ok.json()["request"]["max_workers"] == 2
+    for valid_workers in ("1", "2", "16"):
+        r_ok = client.post(
+            "/api/jobs",
+            files={"file": ("livro.txt", b"Capitulo 1\n\nTexto de teste.", "text/plain")},
+            data={"max_workers": valid_workers},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["request"]["max_workers"] == int(valid_workers)
 
     r_home = client.get("/")
     assert r_home.status_code == 200
     assert 'id="workersSelect"' in r_home.text
 
+    r_js = client.get("/static/app.js")
+    assert r_js.status_code == 200
+    assert 'workersSelect.value !== "auto"' in r_js.text
+    assert 'formData.append("max_workers", workersSelect.value)' in r_js.text
+    assert "data.default_workers" in r_js.text
+
+    # CLI: valida repasse real de --workers N -> ConversionRequest.max_workers e rejeicao de 0 / 17
+    captured_cli_req: list[ConversionRequest] = []
+
+    def _fake_cli_run(self, input_path, request, output_path=None, job_id="cli", on_progress=None, **kwargs):
+        captured_cli_req.append(request)
+        return JobState(
+            job_id=job_id,
+            filename=Path(input_path).name,
+            status=JobStatus.COMPLETED,
+            output_file=str(output_path),
+            total_chapters=1,
+            duration_seconds=1.0,
+        )
+
+    monkeypatch.setattr(cli_mod.ConversionPipeline, "run", _fake_cli_run)
+    sample_txt = tmp_path / "cli_sample.txt"
+    sample_txt.write_text("Texto de teste CLI.", encoding="utf-8")
+
     runner = CliRunner()
-    cli_res = runner.invoke(cli_app, ["convert", "--help"])
-    assert cli_res.exit_code == 0
-    assert "--workers" in cli_res.stdout
+    cli_ok = runner.invoke(cli_mod.app, ["convert", str(sample_txt), "--workers", "3"])
+    assert cli_ok.exit_code == 0
+    assert len(captured_cli_req) == 1 and captured_cli_req[0].max_workers == 3
+
+    assert runner.invoke(cli_mod.app, ["convert", str(sample_txt), "--workers", "0"]).exit_code != 0
+    assert runner.invoke(cli_mod.app, ["convert", str(sample_txt), "--workers", "17"]).exit_code != 0
