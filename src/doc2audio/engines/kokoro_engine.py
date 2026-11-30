@@ -8,9 +8,11 @@ from pathlib import Path
 
 import espeakng_loader
 import numpy as np
+import onnxruntime as ort
 from huggingface_hub import hf_hub_download
 from kokoro_onnx import Kokoro
 from kokoro_onnx.config import EspeakConfig
+from kokoro_onnx.session import resolve_providers
 
 from doc2audio.config import KOKORO_VOICES, VOICE_MAP, VoiceProfile, get_models_dir
 from doc2audio.engines.base import TTSEngine
@@ -99,8 +101,13 @@ class KokoroONNXEngine(TTSEngine):
 
     name = "kokoro-onnx"
 
-    def __init__(self, models_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        models_dir: Path | None = None,
+        intra_op_threads: int | None = None,
+    ) -> None:
         self._models_dir = models_dir
+        self._intra_op_threads = intra_op_threads
         self._kokoro: Kokoro | None = None
         self._lock = threading.Lock()
 
@@ -115,11 +122,26 @@ class KokoroONNXEngine(TTSEngine):
                 lib_path=espeakng_loader.get_library_path(),
                 data_path=espeakng_loader.get_data_path(),
             )
-            self._kokoro = Kokoro(
-                str(model_path),
-                str(voices_path),
-                espeak_config=espeak_cfg,
-            )
+            if self._intra_op_threads is not None and self._intra_op_threads > 0:
+                sess_options = ort.SessionOptions()
+                sess_options.intra_op_num_threads = int(self._intra_op_threads)
+                sess_options.inter_op_num_threads = 1
+                session = ort.InferenceSession(
+                    str(model_path),
+                    sess_options=sess_options,
+                    providers=resolve_providers(),
+                )
+                self._kokoro = Kokoro.from_session(
+                    session=session,
+                    voices_path=str(voices_path),
+                    espeak_config=espeak_cfg,
+                )
+            else:
+                self._kokoro = Kokoro(
+                    str(model_path),
+                    str(voices_path),
+                    espeak_config=espeak_cfg,
+                )
 
     def list_voices(self) -> list[VoiceProfile]:
         return list(KOKORO_VOICES)

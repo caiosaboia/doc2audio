@@ -8,12 +8,12 @@ ENGINE_REGISTRY: dict[str, type[TTSEngine]] = {
 }
 
 
-def get_engine(name: str = "kokoro-onnx") -> TTSEngine:
+def get_engine(name: str = "kokoro-onnx", **kwargs: object) -> TTSEngine:
     cls = ENGINE_REGISTRY.get(name)
     if cls is None:
         available = ", ".join(sorted(ENGINE_REGISTRY))
         raise ValueError(f"Motor TTS desconhecido: '{name}'. Disponiveis: {available}")
-    return cls()
+    return cls(**kwargs)
 
 
 __all__ = ["TTSEngine", "KokoroONNXEngine", "ENGINE_REGISTRY", "get_engine"]

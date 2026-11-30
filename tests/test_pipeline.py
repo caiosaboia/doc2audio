@@ -254,3 +254,75 @@ def test_pipeline_pause_and_resume_uses_cache(tmp_path: Path, monkeypatch) -> No
     assert resumed_state.status == JobStatus.COMPLETED
     assert engine.calls == 3
     assert Path(resumed_state.output_file).exists()
+
+
+def test_resolve_worker_count_auto_and_explicit() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from doc2audio.pipeline import resolve_worker_count
+
+    # Capitulo unico sempre executa com 1 worker (sem overhead de pool)
+    assert resolve_worker_count(None, num_chapters=1, cpu_count=16) == 1
+    assert resolve_worker_count(8, num_chapters=1, cpu_count=16) == 1
+
+    # Auto-tuning: min(4, max(1, cpu_count // 4)) limitado pelo numero de capitulos
+    assert resolve_worker_count(None, num_chapters=10, cpu_count=16) == 4
+    assert resolve_worker_count(None, num_chapters=2, cpu_count=16) == 2
+    assert resolve_worker_count(None, num_chapters=10, cpu_count=8) == 2
+    assert resolve_worker_count(None, num_chapters=10, cpu_count=2) == 1
+    assert resolve_worker_count(None, num_chapters=10, cpu_count=32) == 4
+
+    # Explicito respeita teto de capitulos
+    assert resolve_worker_count(6, num_chapters=4, cpu_count=16) == 4
+    assert resolve_worker_count(6, num_chapters=10, cpu_count=16) == 6
+    assert resolve_worker_count(1, num_chapters=10, cpu_count=16) == 1
+
+    # Validacao de limites no ConversionRequest (1..16)
+    assert ConversionRequest(max_workers=None).max_workers is None
+    assert ConversionRequest(max_workers=1).max_workers == 1
+    assert ConversionRequest(max_workers=16).max_workers == 16
+    with pytest.raises(ValidationError):
+        ConversionRequest(max_workers=0)
+    with pytest.raises(ValidationError):
+        ConversionRequest(max_workers=17)
+
+
+def test_kokoro_engine_custom_intra_op_threads(tmp_path: Path, monkeypatch) -> None:
+    from doc2audio.engines import kokoro_engine
+
+    captured: dict[str, object] = {}
+    fake_model = tmp_path / "kokoro-v1.0.onnx"
+    fake_voices = tmp_path / "voices-v1.0.bin"
+    fake_model.write_bytes(b"fake")
+    fake_voices.write_bytes(b"fake")
+
+    monkeypatch.setattr(
+        kokoro_engine,
+        "ensure_kokoro_weights",
+        lambda models_dir=None: (fake_model, fake_voices),
+    )
+    monkeypatch.setattr(kokoro_engine, "resolve_providers", lambda: ["CPUExecutionProvider"])
+
+    class FakeSession:
+        def __init__(self, model_path, sess_options=None, providers=None):
+            captured["model_path"] = model_path
+            captured["intra_op_num_threads"] = sess_options.intra_op_num_threads
+            captured["inter_op_num_threads"] = sess_options.inter_op_num_threads
+            captured["providers"] = providers
+
+    def fake_from_session(session, voices_path, espeak_config=None):
+        captured["from_session_called"] = True
+        captured["voices_path"] = voices_path
+        return object()
+
+    monkeypatch.setattr(kokoro_engine.ort, "InferenceSession", FakeSession)
+    monkeypatch.setattr(kokoro_engine.Kokoro, "from_session", staticmethod(fake_from_session))
+
+    engine = kokoro_engine.KokoroONNXEngine(models_dir=tmp_path, intra_op_threads=4)
+    engine.load()
+
+    assert captured["from_session_called"] is True
+    assert captured["intra_op_num_threads"] == 4
+    assert captured["inter_op_num_threads"] == 1
+    assert captured["providers"] == ["CPUExecutionProvider"]

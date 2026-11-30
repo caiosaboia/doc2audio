@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
 from datetime import datetime
@@ -37,6 +38,21 @@ ProgressCallback = Callable[[JobState], None]
 def _safe_filename(name: str) -> str:
     cleaned = re.sub(r"[^\w\-. ]+", "_", name).strip()
     return cleaned[:100] or "audiobook"
+
+
+def resolve_worker_count(
+    requested: Optional[int],
+    num_chapters: int,
+    cpu_count: Optional[int] = None,
+) -> int:
+    """Resolve o numero efetivo de workers paralelos para capitulos."""
+    if num_chapters <= 1:
+        return 1
+    if requested is not None:
+        return max(1, min(num_chapters, int(requested)))
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    auto_workers = min(4, max(1, cpus // 4))
+    return min(num_chapters, auto_workers)
 
 
 def _chunk_cache_key(engine_name: str, voice: str, lang: str, speed: float, text: str) -> str:

@@ -52,6 +52,7 @@ class ConversionRequest(BaseModel):
     normalize_loudness: bool = True
     output_dir: Optional[str] = None
     export_chapter_files: bool = True
+    max_workers: Optional[int] = Field(default=None, ge=1, le=16)
 
 
 class ChapterProgress(BaseModel):
