@@ -326,3 +326,158 @@ def test_kokoro_engine_custom_intra_op_threads(tmp_path: Path, monkeypatch) -> N
     assert captured["intra_op_num_threads"] == 4
     assert captured["inter_op_num_threads"] == 1
     assert captured["providers"] == ["CPUExecutionProvider"]
+
+
+def test_parallel_chapters_thread_mode_preserves_order_and_concurrent_execution(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+    txt_path = tmp_path / "livro_paralelo.txt"
+    txt_path.write_text(
+        "Capitulo 1\n\nTexto exclusivo do primeiro capitulo em portugues.\n\n"
+        "Capitulo 2\n\nTexto exclusivo do segundo capitulo em portugues.\n\n"
+        "Capitulo 3\n\nTexto exclusivo do terceiro capitulo em portugues.\n",
+        encoding="utf-8",
+    )
+
+    barrier = threading.Barrier(3, timeout=5.0)
+
+    class BarrierOutOfOrderEngine(DummySineEngine):
+        def synthesize(self, text: str, voice: str, lang: str = "pt-br", speed: float = 1.0):
+            # Prova execucao concorrente real: se fosse sequencial, a barreira daria timeout
+            barrier.wait()
+            if "primeiro" in text:
+                time.sleep(0.12)
+            elif "segundo" in text:
+                time.sleep(0.06)
+            return super().synthesize(text, voice, lang, speed)
+
+    engine = BarrierOutOfOrderEngine()
+    pipeline = ConversionPipeline(engine=engine)
+    req = ConversionRequest(
+        voice="pf_dora",
+        output_format=OutputFormat.MP3,
+        engine="dummy-sine",
+        output_dir=str(tmp_path / "out"),
+        export_chapter_files=True,
+        max_workers=3,
+    )
+
+    state = pipeline.run(txt_path, req, job_id="par1")
+    assert state.status == JobStatus.COMPLETED
+    assert state.total_chapters == 3
+    assert state.completed_chunks == state.total_chunks
+    assert all(ch.audio_ready for ch in state.chapters)
+    assert [ch.index for ch in state.chapters] == [1, 2, 3]
+    assert len(state.chapter_files) == 3
+    file_names = [Path(p).name for p in state.chapter_files]
+    assert file_names[0].startswith("01 - ")
+    assert file_names[1].startswith("02 - ")
+    assert file_names[2].startswith("03 - ")
+    assert all(Path(p).exists() for p in state.chapter_files)
+    assert Path(state.output_file).exists()
+
+
+def test_parallel_cache_write_is_race_free(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    import soundfile as sf
+
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+    txt_path = tmp_path / "cache_race.txt"
+    same_body = "Mesmo texto repetido em varios capitulos simultaneos."
+    txt_path.write_text(
+        f"Capitulo 1\n\n{same_body}\n\n"
+        f"Capitulo 2\n\n{same_body}\n\n"
+        f"Capitulo 3\n\n{same_body}\n\n"
+        f"Capitulo 4\n\n{same_body}\n",
+        encoding="utf-8",
+    )
+
+    barrier = threading.Barrier(4, timeout=5.0)
+
+    class SimultaneousSameKeyEngine(DummySineEngine):
+        def synthesize(self, text: str, voice: str, lang: str = "pt-br", speed: float = 1.0):
+            barrier.wait()
+            return super().synthesize(text, voice, lang, speed)
+
+    pipeline = ConversionPipeline(engine=SimultaneousSameKeyEngine())
+    req = ConversionRequest(
+        voice="pf_dora",
+        output_format=OutputFormat.WAV,
+        engine="dummy-sine",
+        output_dir=str(tmp_path / "out"),
+        export_chapter_files=False,
+        max_workers=4,
+    )
+
+    state = pipeline.run(txt_path, req, job_id="race1")
+    assert state.status == JobStatus.COMPLETED
+    cache_dir = tmp_path / "home" / "cache"
+    tmp_leftovers = list(cache_dir.glob("*.tmp.wav"))
+    assert tmp_leftovers == []
+    wav_files = list(cache_dir.glob("*.wav"))
+    assert len(wav_files) == 1
+    data, sr = sf.read(str(wav_files[0]))
+    assert sr == 24000 and len(data) > 0
+
+
+def test_parallel_pause_and_resume_reuses_cache(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+    txt_path = tmp_path / "pausa_paralela.txt"
+    txt_path.write_text(
+        "Capitulo 1\n\nParagrafo um do capitulo um.\n\nParagrafo dois do capitulo um.\n\n"
+        "Capitulo 2\n\nParagrafo um do capitulo dois.\n\nParagrafo dois do capitulo dois.\n\n"
+        "Capitulo 3\n\nParagrafo um do capitulo tres.\n\nParagrafo dois do capitulo tres.\n\n"
+        "Capitulo 4\n\nParagrafo um do capitulo quatro.\n\nParagrafo dois do capitulo quatro.\n",
+        encoding="utf-8",
+    )
+
+    class ThreadSafeSlowEngine(DummySineEngine):
+        def __init__(self) -> None:
+            super().__init__()
+            self._lock = threading.Lock()
+
+        def synthesize(self, text: str, voice: str, lang: str = "pt-br", speed: float = 1.0):
+            time.sleep(0.04)
+            with self._lock:
+                return super().synthesize(text, voice, lang, speed)
+
+    engine = ThreadSafeSlowEngine()
+    pipeline = ConversionPipeline(engine=engine)
+    cancel_event = threading.Event()
+
+    def _pause_soon(state) -> None:
+        if state.completed_chunks >= 2:
+            cancel_event.set()
+
+    req = ConversionRequest(
+        voice="pf_dora",
+        output_format=OutputFormat.MP3,
+        engine="dummy-sine",
+        output_dir=str(tmp_path / "out"),
+        max_workers=2,
+    )
+
+    paused_state = pipeline.run(
+        txt_path,
+        req,
+        job_id="parpause1",
+        on_progress=_pause_soon,
+        cancel_event=cancel_event,
+    )
+    assert paused_state.status == JobStatus.PAUSED
+    assert paused_state.error is None
+    assert 2 <= engine.calls < paused_state.total_chunks
+
+    # Retoma sem cancelar: chunks ja no cache nao sao re-sintetizados
+    resumed_state = pipeline.run(txt_path, req, job_id="parpause1")
+    assert resumed_state.status == JobStatus.COMPLETED
+    assert engine.calls == resumed_state.total_chunks
+    assert Path(resumed_state.output_file).exists()

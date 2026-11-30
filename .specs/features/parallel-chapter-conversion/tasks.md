@@ -47,7 +47,7 @@ Phase 2: CLI and Web UI
 **Gate**: `uv run pytest -v`
 
 ### T2: Implement hybrid parallel chapter synthesis, atomic SHA-256 cache writes, and parallel FFmpeg export
-**Status**: `[ ]`
+**Status**: `[x]`
 **Depends on**: T1
 **Files**: `src/doc2audio/pipeline.py`, `tests/test_pipeline.py`
 **Tests**: `test_parallel_chapters_thread_mode_preserves_order_and_concurrent_execution`, `test_parallel_cache_write_is_race_free`, `test_parallel_pause_and_resume_reuses_cache`
