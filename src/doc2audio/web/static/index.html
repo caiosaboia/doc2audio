@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>doc2audio — Conversor Local de Documentos em Audio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">D2A</span>
+        <div>
+          <h1>doc2audio</h1>
+          <p>PDF, EPUB, TXT e Markdown para audio local com Kokoro-82M (Hugging Face)</p>
+        </div>
+      </div>
+      <div class="status-pill" id="engineStatus">Motor: Kokoro-82M ONNX (CPU)</div>
+    </header>
+
+    <section class="card storage-card">
+      <div class="storage-grid">
+        <div class="storage-path-block">
+          <label class="field">
+            <span>Pasta de Destino (cada livro/arquivo ganha sua propria subpasta ordenada)</span>
+            <div class="path-row">
+              <input type="text" id="outputDirInput" placeholder="C:\Users\...\Audiobooks" />
+              <button type="button" class="btn-ghost" id="browseDirBtn">Escolher Pasta</button>
+              <button type="button" class="btn-ghost" id="saveDirBtn">Salvar</button>
+              <button type="button" class="btn-ghost" id="openBaseDirBtn">Abrir</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="storage-actions-block">
+          <div class="storage-stats" id="storageStats">Carregando uso de armazenamento...</div>
+          <div class="storage-btns">
+            <button type="button" class="btn-ghost" id="clearCacheBtn">Limpar Cache</button>
+            <button type="button" class="btn-ghost btn-danger-outline" id="clearJobsBtn">Limpar Jobs Antigos</button>
+          </div>
+        </div>
+      </div>
+      <p class="storage-msg" id="storageMsg"></p>
+    </section>
+
+    <main class="grid">
+      <section class="card upload-card">
+        <h2>Nova Conversao</h2>
+        <form id="convertForm">
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="fileInput" accept=".pdf,.epub,.txt,.md,.markdown" hidden />
+            <p class="drop-title" id="dropTitle">Arraste um PDF, EPUB, TXT ou Markdown aqui</p>
+            <p class="drop-sub">ou clique para selecionar do computador</p>
+          </div>
+
+          <div class="controls-grid">
+            <label class="field">
+              <span>Voz</span>
+              <select id="voiceSelect"></select>
+            </label>
+
+            <label class="field">
+              <span>Idioma</span>
+              <select id="langSelect">
+                <option value="auto" selected>Automatico (detectar)</option>
+                <option value="pt-br">Portugues (BR)</option>
+                <option value="en-us">English (US)</option>
+                <option value="en-gb">English (UK)</option>
+                <option value="es">Espanol</option>
+                <option value="fr-fr">Francais</option>
+                <option value="it">Italiano</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Formato de Saida</span>
+              <select id="formatSelect">
+                <option value="mp3" selected>MP3 (Universal / Documentos)</option>
+                <option value="m4b">M4B (Audiobook com Capitulos)</option>
+                <option value="wav">WAV (Sem Perda)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Velocidade: <strong id="speedValue">1.0x</strong></span>
+              <input type="range" id="speedInput" min="0.6" max="1.6" step="0.05" value="1.0" />
+            </label>
+          </div>
+
+          <div class="toggles">
+            <label class="checkbox">
+              <input type="checkbox" id="exportChapters" checked />
+              <span>Salvar capitulos numerados em ordem dentro da pasta do livro (01 - ..., 02 - ...)</span>
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" id="normNumbers" checked />
+              <span>Expandir numeros e moedas para leitura natural (PT-BR)</span>
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" id="normLoudness" checked />
+              <span>Normalizar volume entre trechos (FFmpeg loudnorm)</span>
+            </label>
+          </div>
+
+          <button type="submit" class="btn-primary" id="submitBtn" disabled>
+            Converter em Audio
+          </button>
+          <p class="error-msg" id="formError"></p>
+        </form>
+      </section>
+
+      <section class="card jobs-card">
+        <div class="section-head">
+          <h2>Conversoes e Player</h2>
+          <button type="button" class="btn-ghost" id="refreshBtn">Atualizar</button>
+        </div>
+
+        <div id="activePlayerBox" class="player-box hidden">
+          <div class="player-meta">
+            <strong id="playerTitle">Reproduzindo...</strong>
+            <span id="playerSub"></span>
+          </div>
+          <audio id="audioPlayer" controls preload="metadata"></audio>
+        </div>
+
+        <div id="jobsList" class="jobs-list">
+          <p class="empty-state">Nenhuma conversao ainda. Envie um arquivo ao lado para comecar.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
