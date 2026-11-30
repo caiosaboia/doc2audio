@@ -6,7 +6,21 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Arquivos sensiveis e configuracoes locais
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.*
+credentials.*
+settings.json
+
+# Saidas binarias de audio e cache local
 *.m4b
 *.mp3
 *.wav
+.doc2audio/

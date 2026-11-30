@@ -1,0 +1,45 @@
+name: CI — Validacao de Alteracoes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Testes e Verificacao de Seguranca
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositorio
+        uses: actions/checkout@v4
+
+      - name: Verificar ausencia de arquivos sensiveis rastreados
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.|$)|\.(pem|key|p12|pfx)$'; then
+            echo "Erro: arquivo sensivel encontrado no repositorio!"
+            exit 1
+          fi
+
+      - name: Instalar FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Configurar Python 3.12
+        run: uv python install 3.12
+
+      - name: Instalar dependencias
+        run: uv sync --extra dev
+
+      - name: Executar suite de testes (pytest)
+        run: uv run pytest -v
