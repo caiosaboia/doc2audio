@@ -481,3 +481,45 @@ def test_parallel_pause_and_resume_reuses_cache(tmp_path: Path, monkeypatch) -> 
     assert resumed_state.status == JobStatus.COMPLETED
     assert engine.calls == resumed_state.total_chunks
     assert Path(resumed_state.output_file).exists()
+
+
+def test_cli_and_web_api_accept_max_workers(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from doc2audio.cli import app as cli_app
+    from doc2audio.web import app as web_module
+
+    monkeypatch.setenv("DOC2AUDIO_HOME", str(tmp_path / "home"))
+    client = TestClient(app)
+
+    r_settings = client.get("/api/settings")
+    assert r_settings.status_code == 200
+    settings = r_settings.json()
+    assert isinstance(settings["cpu_count"], int) and settings["cpu_count"] >= 1
+    assert isinstance(settings["default_workers"], int) and settings["default_workers"] >= 1
+
+    for bad_workers in ("0", "99"):
+        r_bad = client.post(
+            "/api/jobs",
+            files={"file": ("livro.txt", b"Capitulo 1\n\nTexto de teste.", "text/plain")},
+            data={"max_workers": bad_workers},
+        )
+        assert r_bad.status_code == 400
+
+    monkeypatch.setattr(web_module._executor, "submit", lambda *args, **kwargs: None)
+    r_ok = client.post(
+        "/api/jobs",
+        files={"file": ("livro.txt", b"Capitulo 1\n\nTexto de teste.", "text/plain")},
+        data={"max_workers": "2"},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["request"]["max_workers"] == 2
+
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    assert 'id="workersSelect"' in r_home.text
+
+    runner = CliRunner()
+    cli_res = runner.invoke(cli_app, ["convert", "--help"])
+    assert cli_res.exit_code == 0
+    assert "--workers" in cli_res.stdout

@@ -48,6 +48,7 @@ def convert_file(
     language: Optional[str] = typer.Option(None, "-l", "--lang", help="Codigo de idioma (ex: pt-br, en-us, es)."),
     speed: float = typer.Option(1.0, "-s", "--speed", min=0.5, max=2.0, help="Velocidade da narracao (0.5 a 2.0)."),
     no_loudnorm: bool = typer.Option(False, "--no-loudnorm", help="Desativa normalizacao de volume FFmpeg."),
+    workers: Optional[int] = typer.Option(None, "-w", "--workers", min=1, max=16, help="Capitulos em paralelo (padrao: automatico)."),
 ) -> None:
     """Converte um documento diretamente em audio (.mp3, .m4b ou .wav)."""
     req = ConversionRequest(
@@ -56,6 +57,7 @@ def convert_file(
         speed=speed,
         output_format=fmt,
         normalize_loudness=not no_loudnorm,
+        max_workers=workers,
     )
 
     job_id = uuid.uuid4().hex[:8]

@@ -6,6 +6,7 @@ const langSelect = document.getElementById("langSelect");
 const formatSelect = document.getElementById("formatSelect");
 const speedInput = document.getElementById("speedInput");
 const speedValue = document.getElementById("speedValue");
+const workersSelect = document.getElementById("workersSelect");
 const exportChapters = document.getElementById("exportChapters");
 const normNumbers = document.getElementById("normNumbers");
 const normLoudness = document.getElementById("normLoudness");
@@ -57,6 +58,12 @@ async function loadSettings() {
     storageStats.textContent =
       `Cache: ${formatBytes(data.cache_size_bytes)} (${data.cache_files} trechos) | ` +
       `Temporarios de jobs: ${formatBytes(data.jobs_size_bytes)} (${data.cleanable_jobs} limpaveis)`;
+    if (workersSelect && data.default_workers) {
+      const autoOption = workersSelect.querySelector('option[value="auto"]');
+      if (autoOption) {
+        autoOption.textContent = `Automatico (${data.default_workers} paralelos)`;
+      }
+    }
   } catch (err) {
     console.error(err);
   }
@@ -222,6 +229,9 @@ convertForm.addEventListener("submit", async (e) => {
   formData.append("normalize_loudness", normLoudness.checked ? "true" : "false");
   if (outputDirInput.value.trim()) {
     formData.append("output_dir", outputDirInput.value.trim());
+  }
+  if (workersSelect && workersSelect.value !== "auto") {
+    formData.append("max_workers", workersSelect.value);
   }
 
   try {

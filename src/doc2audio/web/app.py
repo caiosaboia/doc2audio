@@ -27,7 +27,7 @@ from doc2audio.config import (
 )
 from doc2audio.models import ConversionRequest, JobState, JobStatus, OutputFormat
 from doc2audio.parsers import SUPPORTED_EXTENSIONS
-from doc2audio.pipeline import ConversionPipeline
+from doc2audio.pipeline import ConversionPipeline, resolve_worker_count
 
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -189,6 +189,8 @@ def get_settings() -> dict[str, object]:
         "jobs_files": jobs_files,
         "total_jobs": total_jobs,
         "cleanable_jobs": cleanable_jobs,
+        "cpu_count": os.cpu_count() or 1,
+        "default_workers": resolve_worker_count(None, num_chapters=16),
     }
 
 
@@ -390,7 +392,11 @@ async def create_job(
     normalize_loudness: bool = Form(True),
     export_chapter_files: bool = Form(True),
     output_dir: Optional[str] = Form(None),
+    max_workers: Optional[int] = Form(None),
 ) -> JobState:
+    if max_workers is not None and not (1 <= max_workers <= 16):
+        raise HTTPException(status_code=400, detail="max_workers deve estar entre 1 e 16.")
+
     filename = file.filename or "documento.txt"
     ext = Path(filename).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
@@ -421,6 +427,7 @@ async def create_job(
         normalize_loudness=normalize_loudness,
         export_chapter_files=export_chapter_files,
         output_dir=out_dir_val,
+        max_workers=max_workers,
     )
 
     initial = JobState(

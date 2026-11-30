@@ -56,7 +56,7 @@ Phase 2: CLI and Web UI
 ### Phase 2: CLI and Web UI
 
 ### T3: Expose `--workers` in CLI, `max_workers` and `default_workers` in FastAPI, and parallelism selector in Web UI
-**Status**: `[ ]`
+**Status**: `[x]`
 **Depends on**: T2
 **Files**: `src/doc2audio/cli.py`, `src/doc2audio/web/app.py`, `src/doc2audio/web/static/index.html`, `src/doc2audio/web/static/app.js`, `tests/test_pipeline.py`
 **Tests**: `test_cli_and_web_api_accept_max_workers`
