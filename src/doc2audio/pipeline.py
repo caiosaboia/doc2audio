@@ -74,16 +74,25 @@ def _chunk_cache_key(engine_name: str, voice: str, lang: str, speed: float, text
 
 
 def _write_cached_wav_atomic(cached_wav: Path, samples: Any, sr: int) -> None:
-    """Grava um WAV no cache de forma atomica e segura para multiplos processos/threads."""
+    """Grava um WAV no cache de forma atomica e imutavel (sem sobrescrever leitores concorrentes)."""
+    if cached_wav.exists():
+        return
     tmp_wav = cached_wav.parent / f"{cached_wav.stem}.{os.getpid()}.{threading.get_ident()}.tmp.wav"
     try:
         sf.write(str(tmp_wav), samples, sr, subtype="PCM_16")
         try:
-            os.replace(tmp_wav, cached_wav)
+            # Atomic create-only hardlink: nao bloqueia nem sobrescreve leitores em NTFS/POSIX
+            os.link(tmp_wav, cached_wav)
+        except FileExistsError:
+            pass
         except OSError:
-            # Em Windows, corrida de os.replace quando outro worker ja gravou/abriu a mesma chave SHA-256
+            # Fallback para sistemas de arquivos sem suporte a hardlink (ex.: FAT32/exFAT)
             if not cached_wav.exists():
-                raise
+                try:
+                    os.replace(tmp_wav, cached_wav)
+                except OSError:
+                    if not cached_wav.exists():
+                        raise
     finally:
         if tmp_wav.exists():
             try:
